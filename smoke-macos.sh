@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+original="$PWD/target/release/bundle/macos/Cockpit Tools.app"
+dmg="$RUNNER_TEMP/cockpit-cli-smoke.dmg"
+mountpoint="$(mktemp -d)"
+app='/Applications/Cockpit CLI Smoke.app'
+link='/usr/local/bin/cockpit-cli'
+job_pid=
+cleanup() {
+  local status=$?
+  if [ "$status" -ne 0 ]; then tail -n 100 "$RUNNER_TEMP/mac-app.log" 2>/dev/null || true; fi
+  if [ -n "$job_pid" ]; then kill "$job_pid" 2>/dev/null || true; fi
+  hdiutil detach -quiet "$mountpoint" 2>/dev/null || true
+}
+trap cleanup EXIT
+test "$(uname -m)" = arm64
+test ! -e "$app"
+test ! -e "$link" && test ! -L "$link"
+test ! -e /opt/homebrew/bin/cockpit-cli && test ! -L /opt/homebrew/bin/cockpit-cli
+
+codesign --force --deep --sign - "$original"
+node scripts/release/package-local-dmg.cjs --app "$original" --output "$dmg"
+hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mountpoint" "$dmg"
+test "$(readlink "$mountpoint/Applications")" = /Applications
+sudo ditto "$mountpoint/Cockpit Tools.app" "$app"
+hdiutil detach -quiet "$mountpoint"
+codesign --verify --deep --strict "$app"
+binary="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+executable="$app/Contents/MacOS/$binary"
+file "$executable"
+lipo -verify_arch arm64 "$executable"
+
+# Grant the runner user ownership of the command directory in this disposable VM.
+sudo install -d -m 0755 -o "$(id -un)" /usr/local/bin
+export LANG=en_US.UTF-8
+export COCKPIT_TOOLS_DATA_DIR="$RUNNER_TEMP/cockpit-smoke-data"
+export CODEX_HOME="$RUNNER_TEMP/cockpit-smoke-codex"
+"$executable" > "$RUNNER_TEMP/mac-app.log" 2>&1 &
+job_pid=$!
+for attempt in $(seq 1 120); do
+  if [ -L "$link" ]; then break; fi
+  if ! kill -0 "$job_pid" 2>/dev/null; then echo 'App exited before the first-launch install succeeded'; exit 1; fi
+  sleep 1
+done
+test -L "$link"
+test "$(readlink "$link")" = "$executable"
+echo 'First-launch Install cockpit-cli button created the expected symlink.'
+/bin/zsh -lc 'command -v cockpit-cli; cockpit-cli --version; cockpit-cli account platforms --json' > "$RUNNER_TEMP/mac-cli.log"
+sed -n '1,2p' "$RUNNER_TEMP/mac-cli.log"
+test "$(sed -n '1p' "$RUNNER_TEMP/mac-cli.log")" = "$link"
+tail -n +3 "$RUNNER_TEMP/mac-cli.log" | jq -e 'index("codebuddy_cn") != null and index("codebuddy_cn_cli") != null'
+if "$link" --invalid-option > "$RUNNER_TEMP/mac-stdout.log" 2> "$RUNNER_TEMP/mac-stderr.log"; then exit 1; fi
+test ! -s "$RUNNER_TEMP/mac-stdout.log"
+grep -i 'unexpected' "$RUNNER_TEMP/mac-stderr.log"
+sed -n '/^on run argv$/,/^end run$/p' src-tauri/src/commands/desktop_cli_install.rs > "$RUNNER_TEMP/mac-auth.applescript"
+osacompile -o "$RUNNER_TEMP/mac-auth.scpt" "$RUNNER_TEMP/mac-auth.applescript"
+echo 'Apple Silicon first-launch DMG and shell integration PASS.'

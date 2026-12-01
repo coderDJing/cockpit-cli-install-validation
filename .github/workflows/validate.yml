@@ -1,0 +1,101 @@
+name: Cockpit CLI native installer verification
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_BUILD_JOBS: "3"
+jobs:
+  apple-silicon:
+    name: Apple Silicon macOS DMG and first-launch command
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: coderDJing/cockpit-tools
+          ref: 532d4b07ec0e6730533c4235dced3507807329df
+          path: project
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Verify Apple Silicon hardware and install dependencies
+        working-directory: project
+        run: |
+          sw_vers
+          uname -m
+          sysctl -n machdep.cpu.brand_string
+          test "$(uname -m)" = arm64
+          npm ci --no-audit --no-fund
+      - name: Build release app with a first-launch UI test driver
+        working-directory: project
+        run: |
+          # The test driver clicks the actual first-launch button on the bundled webview.
+          cp ../mac-ui-driver.js src/installer-smoke.js
+          node -e "const f=require('node:fs');const p='index.html';f.writeFileSync(p,f.readFileSync(p,'utf8').replace('</body>','<script type=\"module\" src=\"/src/installer-smoke.js\"></script></body>'));"
+          npx tauri build --ci --bundles app --no-sign --config '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/mac-build.log" 2>&1 || { tail -n 120 "$RUNNER_TEMP/mac-build.log"; exit 1; }
+          tail -n 12 "$RUNNER_TEMP/mac-build.log"
+      - name: Install app from DMG, click install command and run CLI
+        working-directory: project
+        run: bash ../smoke-macos.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: apple-silicon-logs
+          path: ${{ runner.temp }}/mac-*.log
+          retention-days: 3
+
+  win:
+    name: Windows x64 NSIS and MSI installation and removal
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: coderDJing/cockpit-tools
+          ref: 532d4b07ec0e6730533c4235dced3507807329df
+          path: project
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Build both Windows installers
+        working-directory: project
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          cli_config="$(node scripts/release/prepare_windows_cli.cjs x86_64-pc-windows-msvc)"
+          npx tauri build --ci --bundles msi,nsis --no-sign --config "$cli_config" --config '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/win-build.log" 2>&1 || { tail -n 120 "$RUNNER_TEMP/win-build.log"; exit 1; }
+          tail -n 12 "$RUNNER_TEMP/win-build.log"
+      - name: Exercise NSIS and MSI installation
+        working-directory: project
+        shell: pwsh
+        run: |
+          $env:COCKPIT_WINDOWS_INPUT = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'cockpit-install-input')).FullName
+          $env:COCKPIT_WINDOWS_OUTPUT = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'cockpit-install-output')).FullName
+          Copy-Item (Get-ChildItem target/release/bundle/nsis -Filter '*-setup.exe').FullName (Join-Path $env:COCKPIT_WINDOWS_INPUT 'setup.exe')
+          Copy-Item (Get-ChildItem target/release/bundle/msi -Filter '*.msi').FullName (Join-Path $env:COCKPIT_WINDOWS_INPUT 'setup.msi')
+          & ../smoke-windows.ps1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: windows-installer-logs
+          path: |
+            ${{ runner.temp }}/win-build.log
+            ${{ runner.temp }}/cockpit-install-output
+          retention-days: 3

@@ -1,0 +1,121 @@
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$inputDir = $env:COCKPIT_WINDOWS_INPUT
+$outputDir = $env:COCKPIT_WINDOWS_OUTPUT
+$log = Join-Path $outputDir 'windows-install-smoke.log'
+$passed = $false
+Start-Transcript -Path $log -Force | Out-Null
+
+function Say([string]$message) {
+  Write-Output "[$(Get-Date -Format HH:mm:ss)] $message"
+}
+
+function Invoke-Setup([string]$file, [string]$arguments) {
+  Say "Run $file $arguments"
+  $process = Start-Process -FilePath $file -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
+  if ($process.ExitCode -ne 0) { throw "Exit code $($process.ExitCode) from $file" }
+}
+
+function Test-PathEntry([string]$bin, [string]$scope, [bool]$shouldExist) {
+  $entries = @([Environment]::GetEnvironmentVariable('Path', $scope) -split ';')
+  $hits = @($entries | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') }).Count
+  if (($shouldExist -and $hits -ne 1) -or (!$shouldExist -and $hits -ne 0)) {
+    throw "PATH ($scope) has $hits occurrences of $bin"
+  }
+  Say "PATH ($scope) contains $hits occurrences of $bin"
+}
+
+function Test-CommandInNewShell([string]$bin, [bool]$shouldExist) {
+  $savedPath = $env:Path
+  try {
+    $env:Path = (@(
+      [Environment]::GetEnvironmentVariable('Path','Machine'),
+      [Environment]::GetEnvironmentVariable('Path','User')
+    ) | Where-Object { $_ }) -join ';'
+    $env:COCKPIT_TEST_CLI_BIN = $bin
+    $env:COCKPIT_TEST_INSTALLED = if ($shouldExist) { 'yes' } else { 'no' }
+    $child = @'
+$ErrorActionPreference = 'Stop'
+$found = Get-Command cockpit-cli.exe -ErrorAction SilentlyContinue
+if ($env:COCKPIT_TEST_INSTALLED -eq 'no') {
+  if ($found) { throw "Command still resolves to $($found.Source)" }
+  Write-Output 'Fresh PowerShell no longer resolves cockpit-cli'
+  exit 0
+}
+$expected = Join-Path $env:COCKPIT_TEST_CLI_BIN 'cockpit-cli.exe'
+if (!$found -or $found.Source -ine $expected) { throw "Expected $expected, found $($found.Source)" }
+$version = (& cockpit-cli.exe --version | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $version -notmatch '^cockpit-cli ') { throw "Unexpected version $version" }
+$platforms = (& cockpit-cli.exe account platforms --json | Out-String) | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or 'codebuddy_cn_cli' -notin $platforms -or 'codebuddy_cn' -notin $platforms) {
+  throw 'CodeBuddy CLI and desktop targets were not both listed'
+}
+Write-Output "Fresh PowerShell resolved $($found.Source) and ran $version"
+'@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
+    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded
+    if ($LASTEXITCODE -ne 0) { throw "Fresh PowerShell returned $LASTEXITCODE" }
+  } finally {
+    $env:Path = $savedPath
+  }
+}
+
+function Wait-Uninstalled([string]$bin, [string]$scope) {
+  $exe = Join-Path $bin 'cockpit-cli.exe'
+  $deadline = (Get-Date).AddSeconds(40)
+  do {
+    $path = [Environment]::GetEnvironmentVariable('Path',$scope) -split ';'
+    if (!(Test-Path -LiteralPath $exe) -and $bin -notin $path) { break }
+    Start-Sleep -Milliseconds 400
+  } until ((Get-Date) -ge $deadline)
+  if (Test-Path -LiteralPath $exe) { throw "Uninstall left $exe" }
+  Test-PathEntry $bin $scope $false
+  Test-CommandInNewShell $bin $false
+}
+
+try {
+  if ($env:GITHUB_ACTIONS -ne 'true' -or !(Test-Path $inputDir) -or !(Test-Path $outputDir)) {
+    throw 'This script is restricted to the dedicated GitHub-hosted runner.'
+  }
+  Say "$env:COMPUTERNAME $env:USERNAME $env:PROCESSOR_ARCHITECTURE Windows $([Environment]::OSVersion.Version)"
+  $initialUser = [Environment]::GetEnvironmentVariable('Path','User')
+  $initialMachine = [Environment]::GetEnvironmentVariable('Path','Machine')
+  $sentinel = 'C:\CockpitSmokeUnrelated'
+  $userWithSentinel = ((@($initialUser,$sentinel) | Where-Object { $_ }) -join ';')
+  [Environment]::SetEnvironmentVariable('Path',$userWithSentinel,'User')
+  $env:COCKPIT_TOOLS_DATA_DIR = Join-Path $env:TEMP 'cockpit-cli-smoke-accounts'
+  $env:CODEX_HOME = Join-Path $env:TEMP 'cockpit-cli-smoke-codex'
+  $nsis = (Get-Item "$inputDir\setup.exe").FullName
+  $nsisDir = Join-Path $env:LOCALAPPDATA 'Cockpit CLI NSIS Smoke'
+  $nsisBin = Join-Path $nsisDir 'bin'
+  Invoke-Setup $nsis "/S /D=$nsisDir"
+  Test-PathEntry $nsisBin 'User' $true
+  Test-CommandInNewShell $nsisBin $true
+  Invoke-Setup (Join-Path $nsisDir 'uninstall.exe') '/S'
+  Wait-Uninstalled $nsisBin 'User'
+  if ([Environment]::GetEnvironmentVariable('Path','User') -cne $userWithSentinel) { throw 'NSIS changed unrelated user PATH entries' }
+  Say 'NSIS installation and removal PASS'
+
+  $msi = (Get-Item "$inputDir\setup.msi").FullName
+  $msiDir = Join-Path ${env:ProgramFiles} 'Cockpit CLI MSI Smoke'
+  $msiBin = Join-Path $msiDir 'bin'
+  Invoke-Setup 'msiexec.exe' "/i `"$msi`" INSTALLDIR=`"$msiDir`" /qn /norestart /L*V $outputDir\msi-install.log"
+  Test-PathEntry $msiBin 'Machine' $true
+  Test-CommandInNewShell $msiBin $true
+  Invoke-Setup 'msiexec.exe' "/x `"$msi`" /qn /norestart /L*V $outputDir\msi-uninstall.log"
+  Wait-Uninstalled $msiBin 'Machine'
+  if ([Environment]::GetEnvironmentVariable('Path','User') -cne $userWithSentinel -or [Environment]::GetEnvironmentVariable('Path','Machine') -ne $initialMachine) {
+    throw 'MSI changed unrelated PATH entries'
+  }
+  Say 'MSI installation and removal PASS'
+  $passed = $true
+} catch {
+  Say "FAIL: $_"
+  Say $_.ScriptStackTrace
+} finally {
+  Stop-Transcript | Out-Null
+  if ($passed) { 'PASS' | Set-Content (Join-Path $outputDir 'result.txt') }
+  else { 'FAIL' | Set-Content (Join-Path $outputDir 'result.txt') }
+}
+
+if (!$passed) { exit 1 }
