@@ -13,7 +13,8 @@ cleanup() {
   hdiutil detach -quiet "$mountpoint" 2>/dev/null || true
 }
 trap cleanup EXIT
-test "$(uname -m)" = arm64
+expected_arch="${EXPECTED_MAC_ARCH:-arm64}"
+test "$(uname -m)" = "$expected_arch"
 test ! -e "$app"
 test ! -e "$link" && test ! -L "$link"
 test ! -e /opt/homebrew/bin/cockpit-cli && test ! -L /opt/homebrew/bin/cockpit-cli
@@ -28,7 +29,7 @@ codesign --verify --deep --strict "$app"
 binary="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
 executable="$app/Contents/MacOS/$binary"
 file "$executable"
-lipo -verify_arch arm64 "$executable"
+lipo -verify_arch "$expected_arch" "$executable"
 
 # Grant the runner user ownership of the command directory in this disposable VM.
 sudo install -d -m 0755 -o "$(id -un)" /usr/local/bin
@@ -54,4 +55,4 @@ test ! -s "$RUNNER_TEMP/mac-stdout.log"
 grep -i 'unexpected' "$RUNNER_TEMP/mac-stderr.log"
 sed -n '/^on run argv$/,/^end run$/p' src-tauri/src/commands/desktop_cli_install.rs > "$RUNNER_TEMP/mac-auth.applescript"
 osacompile -o "$RUNNER_TEMP/mac-auth.scpt" "$RUNNER_TEMP/mac-auth.applescript"
-echo 'Apple Silicon first-launch DMG and shell integration PASS.'
+echo "macOS $expected_arch first-launch DMG and shell integration PASS."
