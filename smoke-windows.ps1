@@ -81,6 +81,33 @@ function Test-MsiInstall([string]$file, [string]$destination, [string]$expectedD
   if ($bin -ine $expectedBin) { throw "MSI $label installed its CLI to '$bin' instead of '$expectedBin'" }
   Test-PathEntry $bin 'User' $true
   Test-CommandInNewShell $bin $true
+  if ($label -eq 'clean') {
+    $app = @('cockpit-tools.exe','Cockpit Tools.exe') |
+      ForEach-Object { Join-Path $expectedDirectory $_ } |
+      Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (!$app) { throw 'Bundled desktop executable not found' }
+    $process = Start-Process -FilePath $app -WindowStyle Hidden -PassThru
+    try {
+      $deadline = (Get-Date).AddSeconds(120)
+      $panelResult = $null
+      do {
+        $logFiles = Get-ChildItem (Join-Path $env:COCKPIT_TOOLS_DATA_DIR 'logs') -Filter 'app.log*' -ErrorAction SilentlyContinue
+        if ($logFiles) {
+          $panelResult = Select-String -LiteralPath @($logFiles.FullName) -Pattern 'cli_smoke_panel_(pass|fail)' | Select-Object -Last 1
+        }
+        if ($panelResult -or $process.HasExited) { break }
+        Start-Sleep -Milliseconds 500
+      } until ((Get-Date) -ge $deadline)
+      if (!$panelResult -or !$panelResult.Line.Contains('cli_smoke_panel_pass')) {
+        if ($panelResult) { Say $panelResult.Line }
+        foreach ($appLog in $logFiles) { Copy-Item -LiteralPath $appLog.FullName -Destination $outputDir }
+        throw 'Windows native platform panel did not pass'
+      }
+      Say $panelResult.Line
+    } finally {
+      if (!$process.HasExited) { Stop-Process -Id $process.Id; $process.WaitForExit() }
+    }
+  }
   if ([Environment]::GetEnvironmentVariable('Path','Machine') -cne $initialMachine) { throw 'MSI changed the machine PATH' }
   Invoke-Setup 'msiexec.exe' "/x `"$file`" /qn /norestart /L*V $outputDir\msi-$label-uninstall.log"
   Wait-Uninstalled $bin 'User'

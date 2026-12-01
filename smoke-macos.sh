@@ -53,20 +53,25 @@ echo 'The binary installed from the DMG handles shell invocation through a symli
 export LANG=en_US.UTF-8
 export COCKPIT_TOOLS_DATA_DIR="$RUNNER_TEMP/cockpit-smoke-data"
 export CODEX_HOME="$RUNNER_TEMP/cockpit-smoke-codex"
+export COCKPIT_SMOKE_LAUNCH_MARKER="$RUNNER_TEMP/codebuddy-smoke-launched"
+node ../smoke-skill.cjs prepare "$RUNNER_TEMP/codebuddy-fixture-bin"
+export PATH="$RUNNER_TEMP/codebuddy-fixture-bin:$PATH"
 "$executable" > "$RUNNER_TEMP/mac-app.log" 2>&1 &
 job_pid=$!
 for attempt in $(seq 1 120); do
-  if [ -L "$link" ]; then break; fi
-  if ! kill -0 "$job_pid" 2>/dev/null; then echo 'App exited before the first-launch install succeeded'; exit 1; fi
+  if grep -Fq cli_smoke_panel_pass "$RUNNER_TEMP/mac-app.log"; then break; fi
+  if grep -Fq cli_smoke_panel_fail "$RUNNER_TEMP/mac-app.log"; then break; fi
+  if ! kill -0 "$job_pid" 2>/dev/null; then echo 'App exited before the platform panel test completed'; exit 1; fi
   sleep 1
 done
-if [ ! -L "$link" ]; then
+if ! grep -Fq cli_smoke_panel_pass "$RUNNER_TEMP/mac-app.log"; then
   grep -F 'cli_smoke_' "$RUNNER_TEMP/mac-app.log" || true
-  echo 'Timed out waiting for the first-launch button to install the command.'
+  echo 'The platform panel test did not succeed.'
   exit 1
 fi
 test "$(readlink "$link")" = "$executable"
-echo 'First-launch Install cockpit-cli button created the expected symlink.'
+grep -F cli_smoke_panel_pass "$RUNNER_TEMP/mac-app.log"
+echo 'The platform panel copied both Skills and installed the expected symlink.'
 /bin/zsh -lc 'command -v cockpit-cli; cockpit-cli --version; cockpit-cli account platforms --json' > "$RUNNER_TEMP/mac-cli.log"
 sed -n '1,2p' "$RUNNER_TEMP/mac-cli.log"
 test "$(sed -n '1p' "$RUNNER_TEMP/mac-cli.log")" = "$link"
@@ -74,4 +79,6 @@ tail -n +3 "$RUNNER_TEMP/mac-cli.log" | jq -e 'index("codebuddy_cn") != null and
 if "$link" --invalid-option > "$RUNNER_TEMP/mac-stdout.log" 2> "$RUNNER_TEMP/mac-stderr.log"; then exit 1; fi
 test ! -s "$RUNNER_TEMP/mac-stdout.log"
 grep -i 'unexpected' "$RUNNER_TEMP/mac-stderr.log"
-echo "macOS $expected_arch first-launch DMG and shell integration PASS."
+/usr/bin/pbpaste > "$RUNNER_TEMP/copied-platform-skill.md"
+node ../smoke-skill.cjs verify "$RUNNER_TEMP/copied-platform-skill.md"
+echo "macOS $expected_arch DMG, platform panel and copied Skill PASS."
