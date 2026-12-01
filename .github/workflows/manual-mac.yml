@@ -1,0 +1,46 @@
+name: Apple Silicon manual acceptance DMG
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: xcode-27
+    timeout-minutes: 65
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '256'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: coderDJing/cockpit-tools
+          ref: 54f869bf68937b266b8c5b872cafddbc753147c2
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Build clean application and verify the DMG
+        run: |
+          set -eu
+          test "$(uname -m)" = arm64
+          npm ci --no-audit --no-fund
+          npx tauri build --ci --bundles app --no-sign --config '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/build.log"; exit 1; }
+          app='target/release/bundle/macos/Cockpit Tools.app'
+          exe="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          lipo "$app/Contents/MacOS/$exe" -verify_arch arm64
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          dmg='Cockpit-Tools-arm64-manual.dmg'
+          node scripts/release/package-local-dmg.cjs --app "$app" --output "$PWD/$dmg"
+          hdiutil verify "$dmg"
+          shasum -a 256 "$dmg" | tee "$dmg.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cockpit-Tools-arm64-manual
+          path: |
+            Cockpit-Tools-arm64-manual.dmg
+            Cockpit-Tools-arm64-manual.dmg.sha256
+          retention-days: 7
+          if-no-files-found: error
