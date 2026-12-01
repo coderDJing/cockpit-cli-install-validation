@@ -51,6 +51,10 @@ ln -s "$executable" "$fixture/cockpit-cli"
 echo 'The binary installed from the DMG handles shell invocation through a symlink.'
 
 export LANG=en_US.UTF-8
+# A new macOS login can have an untyped pasteboard. Give it a distinct plain
+# text value so polling can distinguish the pending asynchronous copy.
+printf '%s' 'awaiting Cockpit Skill' | /usr/bin/pbcopy
+test "$(/usr/bin/pbpaste)" = 'awaiting Cockpit Skill'
 export COCKPIT_TOOLS_DATA_DIR="$RUNNER_TEMP/cockpit-smoke-data"
 export CODEX_HOME="$RUNNER_TEMP/cockpit-smoke-codex"
 export COCKPIT_SMOKE_LAUNCH_MARKER="$RUNNER_TEMP/codebuddy-smoke-launched"
