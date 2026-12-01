@@ -1,0 +1,63 @@
+name: Preflight the isolated Skill account fixture
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: macos-26-intel
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/cache/restore@v4
+        id: app
+        with:
+          path: project/target/release/bundle/macos
+          key: mac-test-app-macos-26-intel-b6486030-f8ec1f715e90d438b425008bb3e90fad68211b8be14013b627c341bac023cdfe
+          fail-on-cache-miss: true
+      - name: Use the previously verified native app to check the isolated account
+        run: |
+          set -euo pipefail
+          export COCKPIT_TOOLS_DATA_DIR="$RUNNER_TEMP/cockpit-smoke-data"
+          export CODEX_HOME="$RUNNER_TEMP/cockpit-smoke-codex"
+          export COCKPIT_SMOKE_LAUNCH_MARKER="$RUNNER_TEMP/codebuddy-smoke-launched"
+          bin="$RUNNER_TEMP/codebuddy-fixture-bin"
+          node smoke-skill.cjs prepare "$bin"
+          export PATH="$bin:$PATH"
+          app="$PWD/project/target/release/bundle/macos/Cockpit Tools.app"
+          binary="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          ln -s "$app/Contents/MacOS/$binary" "$bin/cockpit-cli"
+          "$app/Contents/MacOS/$binary" > "$RUNNER_TEMP/fixture-app.log" 2>&1 &
+          pid=$!
+          cleanup() {
+            result=$?
+            if [ "$result" -ne 0 ]; then tail -n 75 "$RUNNER_TEMP/fixture-app.log"; fi
+            kill "$pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          skill="$RUNNER_TEMP/fixture-skill.md"
+          cat > "$skill" <<'EOF'
+          ---
+          name: cockpit-codebuddy-cn-cli
+          description: Isolated fixture commands
+          ---
+          cockpit-cli account list codebuddy_cn_cli --json
+          cockpit-cli account quota codebuddy_cn_cli "ACCOUNT_ID" --json
+          cockpit-cli account switch codebuddy_cn_cli "ACCOUNT_ID" --json
+          EOF
+          for attempt in $(seq 1 30); do
+            if cockpit-cli account list codebuddy_cn_cli --json > /dev/null 2> "$RUNNER_TEMP/fixture-cli-error.log"; then break; fi
+            sleep 1
+          done
+          node smoke-skill.cjs verify "$skill"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fixture-preflight-logs
+          path: ${{ runner.temp }}/fixture-*.log
+          retention-days: 2
