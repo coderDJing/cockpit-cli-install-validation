@@ -153,6 +153,10 @@ try {
   if (Test-Path $profileDir) { throw 'Expected a clean hosted runner profile' }
   $env:COCKPIT_SMOKE_PROFILE = $profileDir
   $electronDriver = (Resolve-Path ../initialize-clean-profile.cjs).Path
+  if (!(Test-Path 'node_modules/electron/dist/electron.exe')) {
+    node node_modules/electron/install.js
+    if ($LASTEXITCODE) { throw 'The clean-profile fixture could not install Electron' }
+  }
   $electron = (Resolve-Path 'node_modules/electron/dist/electron.exe').Path
   $init = Start-Process -FilePath $electron -ArgumentList ('"'+$electronDriver+'"') -WindowStyle Hidden -Wait -PassThru
   if ($init.ExitCode -or !(Test-Path (Join-Path $profileDir 'Local State'))) { throw 'Clean Electron profile failed to initialize' }
@@ -180,6 +184,10 @@ try {
 } catch {
   Say "FAIL: $_"
   Say $_.ScriptStackTrace
+  if ($env:COCKPIT_TOOLS_DATA_DIR) {
+    Get-ChildItem (Join-Path $env:COCKPIT_TOOLS_DATA_DIR 'logs') -Filter 'app.log*' -ErrorAction SilentlyContinue |
+      Copy-Item -Destination $outputDir -Force
+  }
 } finally {
   Stop-Transcript | Out-Null
   if ($passed) { 'PASS' | Set-Content (Join-Path $outputDir 'result.txt') }
