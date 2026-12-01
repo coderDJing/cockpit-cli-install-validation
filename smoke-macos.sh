@@ -29,10 +29,22 @@ codesign --verify --deep --strict "$app"
 binary="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
 executable="$app/Contents/MacOS/$binary"
 file "$executable"
-lipo -verify_arch "$expected_arch" "$executable"
+lipo "$executable" -verify_arch "$expected_arch"
 
 # Grant the runner user ownership of the command directory in this disposable VM.
-sudo install -d -m 0755 -o "$(id -un)" /usr/local/bin
+sudo mkdir -p /usr/local/bin
+sudo chown "$(id -u):$(id -g)" /usr/local/bin
+test -w /usr/local/bin
+sed -n '/^on run argv$/,/^end run$/p' src-tauri/src/commands/desktop_cli_install.rs > "$RUNNER_TEMP/mac-auth.applescript"
+osacompile -o "$RUNNER_TEMP/mac-auth.scpt" "$RUNNER_TEMP/mac-auth.applescript"
+echo 'The administrator authorization script compiles.'
+
+fixture="$(mktemp -d)"
+ln -s "$executable" "$fixture/cockpit-cli"
+"$fixture/cockpit-cli" --version | grep -E '^cockpit-cli '
+"$fixture/cockpit-cli" account platforms --json | jq -e 'index("codebuddy_cn_cli") != null'
+echo 'The binary installed from the DMG handles shell invocation through a symlink.'
+
 export LANG=en_US.UTF-8
 export COCKPIT_TOOLS_DATA_DIR="$RUNNER_TEMP/cockpit-smoke-data"
 export CODEX_HOME="$RUNNER_TEMP/cockpit-smoke-codex"
@@ -43,7 +55,11 @@ for attempt in $(seq 1 120); do
   if ! kill -0 "$job_pid" 2>/dev/null; then echo 'App exited before the first-launch install succeeded'; exit 1; fi
   sleep 1
 done
-test -L "$link"
+if [ ! -L "$link" ]; then
+  grep -F 'cli_smoke_' "$RUNNER_TEMP/mac-app.log" || true
+  echo 'Timed out waiting for the first-launch button to install the command.'
+  exit 1
+fi
 test "$(readlink "$link")" = "$executable"
 echo 'First-launch Install cockpit-cli button created the expected symlink.'
 /bin/zsh -lc 'command -v cockpit-cli; cockpit-cli --version; cockpit-cli account platforms --json' > "$RUNNER_TEMP/mac-cli.log"
@@ -53,6 +69,4 @@ tail -n +3 "$RUNNER_TEMP/mac-cli.log" | jq -e 'index("codebuddy_cn") != null and
 if "$link" --invalid-option > "$RUNNER_TEMP/mac-stdout.log" 2> "$RUNNER_TEMP/mac-stderr.log"; then exit 1; fi
 test ! -s "$RUNNER_TEMP/mac-stdout.log"
 grep -i 'unexpected' "$RUNNER_TEMP/mac-stderr.log"
-sed -n '/^on run argv$/,/^end run$/p' src-tauri/src/commands/desktop_cli_install.rs > "$RUNNER_TEMP/mac-auth.applescript"
-osacompile -o "$RUNNER_TEMP/mac-auth.scpt" "$RUNNER_TEMP/mac-auth.applescript"
 echo "macOS $expected_arch first-launch DMG and shell integration PASS."
