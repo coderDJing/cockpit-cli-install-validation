@@ -73,6 +73,26 @@ function Wait-Uninstalled([string]$bin, [string]$scope) {
   Test-CommandInNewShell $bin $false
 }
 
+function Test-MsiInstall([string]$file, [string]$destination, [string]$expectedDirectory, [string]$label) {
+  $registryPath = 'HKCU:\Software\com.jlcodes.cockpit-tools\Shell'
+  Invoke-Setup 'msiexec.exe' "/i `"$file`" INSTALLDIR=`"$destination`" /qn /norestart /L*V $outputDir\msi-$label-install.log"
+  $bin = Get-ItemPropertyValue -LiteralPath $registryPath -Name 'CliBin'
+  $expectedBin = Join-Path $expectedDirectory 'bin'
+  if ($bin -ine $expectedBin) { throw "MSI $label installed its CLI to '$bin' instead of '$expectedBin'" }
+  Test-PathEntry $bin 'User' $true
+  Test-CommandInNewShell $bin $true
+  if ([Environment]::GetEnvironmentVariable('Path','Machine') -cne $initialMachine) { throw 'MSI changed the machine PATH' }
+  Invoke-Setup 'msiexec.exe' "/x `"$file`" /qn /norestart /L*V $outputDir\msi-$label-uninstall.log"
+  Wait-Uninstalled $bin 'User'
+  if (Get-ItemPropertyValue -LiteralPath $registryPath -Name 'CliBin' -ErrorAction SilentlyContinue) {
+    throw 'MSI left its CLI registration in the registry'
+  }
+  if ([Environment]::GetEnvironmentVariable('Path','User') -cne $userWithSentinel -or [Environment]::GetEnvironmentVariable('Path','Machine') -cne $initialMachine) {
+    throw 'MSI changed unrelated PATH entries'
+  }
+  Say "MSI $label installation and removal PASS"
+}
+
 try {
   if ($env:GITHUB_ACTIONS -ne 'true' -or !(Test-Path $inputDir) -or !(Test-Path $outputDir)) {
     throw 'This script is restricted to the dedicated GitHub-hosted runner.'
@@ -85,6 +105,10 @@ try {
   [Environment]::SetEnvironmentVariable('Path',$userWithSentinel,'User')
   $env:COCKPIT_TOOLS_DATA_DIR = Join-Path $env:TEMP 'cockpit-cli-smoke-accounts'
   $env:CODEX_HOME = Join-Path $env:TEMP 'cockpit-cli-smoke-codex'
+  $msi = (Get-Item "$inputDir\setup.msi").FullName
+  $msiDir = Join-Path ${env:ProgramFiles} 'Cockpit CLI MSI Smoke'
+  Test-MsiInstall $msi $msiDir $msiDir 'clean'
+
   $nsis = (Get-Item "$inputDir\setup.exe").FullName
   $nsisDir = Join-Path $env:LOCALAPPDATA 'Cockpit CLI NSIS Smoke'
   $nsisBin = Join-Path $nsisDir 'bin'
@@ -96,18 +120,7 @@ try {
   if ([Environment]::GetEnvironmentVariable('Path','User') -cne $userWithSentinel) { throw 'NSIS changed unrelated user PATH entries' }
   Say 'NSIS installation and removal PASS'
 
-  $msi = (Get-Item "$inputDir\setup.msi").FullName
-  $msiDir = Join-Path ${env:ProgramFiles} 'Cockpit CLI MSI Smoke'
-  $msiBin = Join-Path $msiDir 'bin'
-  Invoke-Setup 'msiexec.exe' "/i `"$msi`" INSTALLDIR=`"$msiDir`" /qn /norestart /L*V $outputDir\msi-install.log"
-  Test-PathEntry $msiBin 'Machine' $true
-  Test-CommandInNewShell $msiBin $true
-  Invoke-Setup 'msiexec.exe' "/x `"$msi`" /qn /norestart /L*V $outputDir\msi-uninstall.log"
-  Wait-Uninstalled $msiBin 'Machine'
-  if ([Environment]::GetEnvironmentVariable('Path','User') -cne $userWithSentinel -or [Environment]::GetEnvironmentVariable('Path','Machine') -ne $initialMachine) {
-    throw 'MSI changed unrelated PATH entries'
-  }
-  Say 'MSI installation and removal PASS'
+  Test-MsiInstall $msi $msiDir $nsisDir 'reuse-nsis-location'
   $passed = $true
 } catch {
   Say "FAIL: $_"

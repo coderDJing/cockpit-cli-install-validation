@@ -11,6 +11,10 @@ on:
         description: Also run Windows installer verification
         type: boolean
         default: true
+      run_mac:
+        description: Run macOS installer verification
+        type: boolean
+        default: true
 permissions:
   contents: read
 env:
@@ -21,6 +25,7 @@ env:
   CARGO_BUILD_JOBS: "3"
 jobs:
   apple-silicon:
+    if: inputs.run_mac
     name: ${{ inputs.mac_runner == 'macos-15-intel' && 'Intel' || 'Apple Silicon' }} macOS DMG and first-launch command
     runs-on: ${{ inputs.mac_runner }}
     env:
@@ -33,7 +38,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: coderDJing/cockpit-tools
-          ref: 532d4b07ec0e6730533c4235dced3507807329df
+          ref: b648603023d19cfcf003a46f2b1d4c60ab2efefa
           path: project
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -78,7 +83,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: coderDJing/cockpit-tools
-          ref: 532d4b07ec0e6730533c4235dced3507807329df
+          ref: b648603023d19cfcf003a46f2b1d4c60ab2efefa
           path: project
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
