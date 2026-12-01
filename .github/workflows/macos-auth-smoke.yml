@@ -1,0 +1,36 @@
+name: Apple Silicon authorization command verification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apple-silicon:
+    runs-on: xcode-27
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: coderDJing/cockpit-tools
+          ref: b648603023d19cfcf003a46f2b1d4c60ab2efefa
+          persist-credentials: false
+      - name: Run the real authorization command with elevated permission in the disposable VM
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          link=/usr/local/bin/cockpit-cli
+          test ! -e "$link" && test ! -L "$link"
+          script="$(sed -n '/^on run argv$/,/^end run$/p' src-tauri/src/commands/desktop_cli_install.rs)"
+          printf '%s\n' "$script" > "$RUNNER_TEMP/install.applescript"
+          osacompile -o "$RUNNER_TEMP/install.scpt" "$RUNNER_TEMP/install.applescript"
+          executable="$RUNNER_TEMP/Cockpit smoke's executable"
+          : > "$executable"
+          trap 'sudo /bin/rm -f -- "$link"' EXIT
+          sudo /usr/bin/osascript -e "$script" "$executable"
+          test -L "$link"
+          test "$(readlink "$link")" = "$executable"
+          if sudo /usr/bin/osascript -e "$script" "$RUNNER_TEMP/another-dispatch"; then
+            echo "The elevated script unexpectedly replaced an existing command"
+            exit 1
+          fi
+          test "$(readlink "$link")" = "$executable"
+          echo "Elevated command syntax, shell quoting and conflict handling PASS."
