@@ -20,7 +20,12 @@ test ! -e "$link" && test ! -L "$link"
 test ! -e /opt/homebrew/bin/cockpit-cli && test ! -L /opt/homebrew/bin/cockpit-cli
 
 codesign --force --deep --sign - "$original"
-node scripts/release/package-local-dmg.cjs --app "$original" --output "$dmg"
+for attempt in 1 2 3; do
+  if node scripts/release/package-local-dmg.cjs --app "$original" --output "$dmg"; then break; fi
+  if [ "$attempt" -eq 3 ]; then exit 1; fi
+  echo "DMG creation attempt $attempt failed. Retrying after the disk image service settles."
+  sleep 8
+done
 hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mountpoint" "$dmg"
 test "$(readlink "$mountpoint/Applications")" = /Applications
 sudo ditto "$mountpoint/Cockpit Tools.app" "$app"

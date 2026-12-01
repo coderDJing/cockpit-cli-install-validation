@@ -5,7 +5,7 @@ on:
       mac_runner:
         description: macOS runner image
         type: choice
-        options: [xcode-27, macos-15-intel]
+        options: [xcode-27, macos-15-intel, macos-26-intel]
         default: xcode-27
       run_windows:
         description: Also run Windows installer verification
@@ -26,10 +26,11 @@ env:
 jobs:
   apple-silicon:
     if: inputs.run_mac
-    name: ${{ inputs.mac_runner == 'macos-15-intel' && 'Intel' || 'Apple Silicon' }} macOS DMG and first-launch command
+    name: ${{ contains(inputs.mac_runner, 'intel') && 'Intel' || 'Apple Silicon' }} macOS DMG and first-launch command
     runs-on: ${{ inputs.mac_runner }}
     env:
-      EXPECTED_MAC_ARCH: ${{ inputs.mac_runner == 'macos-15-intel' && 'x86_64' || 'arm64' }}
+      EXPECTED_MAC_ARCH: ${{ contains(inputs.mac_runner, 'intel') && 'x86_64' || 'arm64' }}
+      CARGO_BUILD_JOBS: ${{ contains(inputs.mac_runner, 'intel') && '4' || '3' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
@@ -45,22 +46,33 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Verify macOS hardware and install dependencies
+      - name: Verify macOS hardware
         working-directory: project
         run: |
           sw_vers
           uname -m
           sysctl -n machdep.cpu.brand_string
           test "$(uname -m)" = "$EXPECTED_MAC_ARCH"
-          npm ci --no-audit --no-fund
+      - uses: actions/cache/restore@v4
+        id: mac-app
+        with:
+          path: project/target/release/bundle/macos
+          key: mac-test-app-${{ inputs.mac_runner }}-b6486030-${{ hashFiles('mac-ui-driver.js') }}
       - name: Build release app with a first-launch UI test driver
+        if: steps.mac-app.outputs.cache-hit != 'true'
         working-directory: project
         run: |
+          npm ci --no-audit --no-fund
           # The test driver clicks the actual first-launch button on the bundled webview.
           cp ../mac-ui-driver.js src/installer-smoke.js
           node -e "const f=require('node:fs');const p='index.html';f.writeFileSync(p,f.readFileSync(p,'utf8').replace('</body>','<script type=\"module\" src=\"/src/installer-smoke.js\"></script></body>'));"
           npx tauri build --ci --bundles app --no-sign --config '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/mac-build.log" 2>&1 || { tail -n 120 "$RUNNER_TEMP/mac-build.log"; exit 1; }
           tail -n 12 "$RUNNER_TEMP/mac-build.log"
+      - uses: actions/cache/save@v4
+        if: steps.mac-app.outputs.cache-hit != 'true'
+        with:
+          path: project/target/release/bundle/macos
+          key: ${{ steps.mac-app.outputs.cache-primary-key }}
       - name: Install app from DMG, click install command and run CLI
         working-directory: project
         run: bash ../smoke-macos.sh
