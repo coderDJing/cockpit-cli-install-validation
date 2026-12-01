@@ -11,9 +11,16 @@ const resultName = 'terminal-dispatch.json';
 
 function prepare(bin) {
   const now = Date.now();
-  const account = { id, email: 'cockpit-smoke@example.test', created_at: Math.floor(now / 1000), last_used: Math.floor(now / 1000) };
+  const account = { id, email: 'cockpit-smoke@example.test', tags: ['sync-target'], created_at: Math.floor(now / 1000), last_used: Math.floor(now / 1000) };
   fs.mkdirSync(path.join(data, 'codebuddy_cn_accounts'), { recursive: true });
-  fs.writeFileSync(path.join(data, 'codebuddy_cn_accounts.json'), JSON.stringify({ version: '1.0', accounts: [account] }));
+  const base = { ...account, id: 'smoke-base', email: 'desktop-base@example.test', tags: ['sync-base'] };
+  fs.writeFileSync(path.join(data, 'codebuddy_cn_accounts', base.id + '.json'), JSON.stringify({
+    ...base, access_token: 'synthetic-base-token', expires_at: Math.floor(now / 1000) + 86400,
+  }));
+  fs.writeFileSync(path.join(data, 'provider_current_accounts.json'), JSON.stringify({
+    version: '1.0', current_accounts: { codebuddy_cn: base.id },
+  }));
+  fs.writeFileSync(path.join(data, 'codebuddy_cn_accounts.json'), JSON.stringify({ version: '1.0', accounts: [base, account] }));
   fs.writeFileSync(path.join(data, 'codebuddy_cn_accounts', id + '.json'), JSON.stringify({
     ...account, access_token: token, expires_at: Math.floor(now / 1000) + 86_400, usage_updated_at: now,
     usage_raw: { data: { resources: [{ commodityCode: 'smoke-credits', remaining: 17, expireAt: now + 3 * 3600_000 }] } },
@@ -21,7 +28,7 @@ function prepare(bin) {
   fs.mkdirSync(bin, { recursive: true });
   const cli = path.join(bin, 'codebuddy');
   fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({
-    default_terminal: 'Terminal', codebuddy_cli_path: cli, codebuddy_cn_auto_refresh_minutes: -1,
+    codebuddy_cn_share_sessions_on_switch: false, default_terminal: 'Terminal', codebuddy_cli_path: cli, codebuddy_cn_auto_refresh_minutes: -1,
   }));
   const shebang = '#!' + process.execPath + '\n';
   fs.writeFileSync(cli, shebang + [

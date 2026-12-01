@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: coderDJing/cockpit-tools
-          ref: 31cfa322f4dd10ed497adcbe56795bdc43fdd6a0
+          ref: abab75f4d9b6745eb63db7cc1989965046573bae
           path: project
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -57,7 +57,7 @@ jobs:
         id: mac-app
         with:
           path: project/target/release/bundle/macos
-          key: mac-test-app-${{ inputs.mac_runner }}-31cfa322-${{ hashFiles('mac-ui-driver.js', 'prepare-smoke-ui.cjs') }}
+          key: mac-test-app-${{ inputs.mac_runner }}-abab75f4-${{ hashFiles('mac-ui-driver.js', 'prepare-smoke-ui.cjs') }}
       - name: Build release app with platform panel test driver
         if: steps.mac-app.outputs.cache-hit != 'true'
         working-directory: project
@@ -93,7 +93,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: coderDJing/cockpit-tools
-          ref: 31cfa322f4dd10ed497adcbe56795bdc43fdd6a0
+          ref: abab75f4d9b6745eb63db7cc1989965046573bae
           path: project
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -109,6 +109,13 @@ jobs:
           cli_config="$(node scripts/release/prepare_windows_cli.cjs x86_64-pc-windows-msvc)"
           npx tauri build --ci --bundles msi,nsis --no-sign --config "$cli_config" --config '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/win-build.log" 2>&1 || { tail -n 120 "$RUNNER_TEMP/win-build.log"; exit 1; }
           tail -n 12 "$RUNNER_TEMP/win-build.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-regression-installers
+          path: |
+            project/target/release/bundle/nsis/*-setup.exe
+            project/target/release/bundle/msi/*.msi
+          retention-days: 3
       - name: Exercise NSIS and MSI installation
         working-directory: project
         shell: pwsh

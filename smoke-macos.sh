@@ -81,4 +81,7 @@ test ! -s "$RUNNER_TEMP/mac-stdout.log"
 grep -i 'unexpected' "$RUNNER_TEMP/mac-stderr.log"
 /usr/bin/pbpaste > "$RUNNER_TEMP/copied-platform-skill.md"
 node ../smoke-skill.cjs verify "$RUNNER_TEMP/copied-platform-skill.md"
+test "$(sqlite3 "$COCKPIT_TOOLS_DATA_DIR/provider_current_accounts.sqlite" "SELECT account_id FROM current_refs WHERE platform='codebuddy_cn';")" = smoke-base
+if grep -Fq cli_smoke_sync_event "$RUNNER_TEMP/mac-app.log"; then echo 'CLI-only launch changed desktop selection'; exit 1; fi
+echo 'CLI-only launch preserved the original desktop account.'
 echo "macOS $expected_arch DMG, platform panel and copied Skill PASS."

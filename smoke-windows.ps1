@@ -104,6 +104,19 @@ function Test-MsiInstall([string]$file, [string]$destination, [string]$expectedD
         throw 'Windows native platform panel did not pass'
       }
       Say $panelResult.Line
+      $cli = Join-Path $bin 'cockpit-cli.exe'
+      $result = & $cli account switch codebuddy_cn smoke-codebuddy-cn --json
+      if ($LASTEXITCODE) { throw "Desktop switch exited $LASTEXITCODE" }
+      $reply = $result | ConvertFrom-Json
+      if ($reply.effect -ne 'client_credentials_applied' -or $reply.accountId -ne 'smoke-codebuddy-cn') { throw 'Incorrect switch receipt' }
+      $deadline = (Get-Date).AddSeconds(45)
+      do {
+        $sync = Select-String -LiteralPath @($logFiles.FullName) -Pattern 'cli_smoke_sync_pass' | Select-Object -Last 1
+        if ($sync) { break }
+        Start-Sleep -Milliseconds 300
+      } until ((Get-Date) -ge $deadline)
+      if (!$sync) { throw 'Desktop credentials applied but the visible current-account badge did not change' }
+      Say $sync.Line
     } finally {
       if (!$process.HasExited) { Stop-Process -Id $process.Id; $process.WaitForExit() }
     }
@@ -134,6 +147,21 @@ try {
   $env:CODEX_HOME = Join-Path $env:TEMP 'cockpit-cli-smoke-codex'
   $msi = (Get-Item "$inputDir\setup.msi").FullName
   $msiDir = Join-Path ${env:ProgramFiles} 'Cockpit CLI MSI Smoke'
+  node ../smoke-skill.cjs prepare (Join-Path $env:RUNNER_TEMP 'codebuddy-fixture-bin')
+  if ($LASTEXITCODE) { throw 'Account fixture failed' }
+  $profileDir = Join-Path $env:APPDATA 'CodeBuddy CN'
+  if (Test-Path $profileDir) { throw 'Expected a clean hosted runner profile' }
+  $env:COCKPIT_SMOKE_PROFILE = $profileDir
+  $electronDriver = (Resolve-Path ../initialize-clean-profile.cjs).Path
+  $electron = (Resolve-Path 'node_modules/electron/dist/electron.exe').Path
+  $init = Start-Process -FilePath $electron -ArgumentList ('"'+$electronDriver+'"') -WindowStyle Hidden -Wait -PassThru
+  if ($init.ExitCode -or !(Test-Path (Join-Path $profileDir 'Local State'))) { throw 'Clean Electron profile failed to initialize' }
+  $standIn = Join-Path $env:RUNNER_TEMP 'CodeBuddy CN.exe'
+  Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32/whoami.exe') -Destination $standIn
+  $configFile = Join-Path $env:COCKPIT_TOOLS_DATA_DIR 'config.json'
+  $cfg = Get-Content -Raw $configFile | ConvertFrom-Json
+  $cfg | Add-Member -NotePropertyName codebuddy_cn_app_path -NotePropertyValue $standIn
+  $cfg | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath $configFile
   Test-MsiInstall $msi $msiDir $msiDir 'clean'
 
   $nsis = (Get-Item "$inputDir\setup.exe").FullName
