@@ -105,6 +105,26 @@ function Test-MsiInstall([string]$file, [string]$destination, [string]$expectedD
       }
       Say $panelResult.Line
       $cli = Join-Path $bin 'cockpit-cli.exe'
+      $skill = Get-Clipboard -Raw
+      $commands = @([regex]::Matches($skill, '(?m)^cockpit-cli account .+$') | ForEach-Object { $_.Value.TrimEnd() })
+      if ($commands.Count -ne 3) { throw 'Expected three commands in the copied CLI Skill' }
+      foreach ($target in @('codebuddy_cn_cli', 'codebuddy_cn')) {
+        $accountArgs = @($commands[0].Replace('codebuddy_cn_cli', $target).Split(' ') | Select-Object -Skip 1)
+        $accounts = (& $cli @accountArgs | Out-String) | ConvertFrom-Json
+        if ($LASTEXITCODE) { throw "$target account list failed" }
+        $selected = @($accounts | Where-Object email -eq 'cockpit-smoke@example.test')
+        if ($selected.Count -ne 1 -or $selected[0].id -ne 'smoke-codebuddy-cn') { throw "$target failed to resolve the fixture account" }
+        $quotaArgs = @($commands[1].Replace('codebuddy_cn_cli', $target).Replace('"ACCOUNT_ID"', $selected[0].id).Split(' ') | Select-Object -Skip 1)
+        $quota = (& $cli @quotaArgs | Out-String) | ConvertFrom-Json
+        if ($LASTEXITCODE -or $quota.platform -ne 'codebuddy_cn' -or $quota.accountId -ne $selected[0].id) { throw "$target returned a mismatched quota" }
+        foreach ($entry in @($selected[0], $quota)) {
+          if ($entry.quota.data.remainingCredits -ne 17 -or $entry.quota.data.expiringCredits -ne 17 -or
+              $entry.quota.data.hasExpiringCredits -ne $true -or $entry.rateLimit.status -ne 'not_observed') {
+            throw "$target returned unexpected credits, expiry or rate-limit state"
+          }
+        }
+        Say "$target list and quota reported 17 remaining and expiring credits and the expected rate-limit status"
+      }
       $result = & $cli account switch codebuddy_cn smoke-codebuddy-cn --json
       if ($LASTEXITCODE) { throw "Desktop switch exited $LASTEXITCODE" }
       $reply = $result | ConvertFrom-Json
